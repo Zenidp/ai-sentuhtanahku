@@ -1,3 +1,12 @@
+# Riwayat Project (arsip CONTEXT.md, Mei–Agu 2026)
+
+> **Arsip.** File ini dulunya `CONTEXT.md` di root. Sejak 1 Des 2026 konteks aktif ada di
+> [CLAUDE.md](../CLAUDE.md), status pekerjaan di [ROADMAP.md](ROADMAP.md), dan keputusan di
+> [adr/](adr/). Isi di bawah dipertahankan apa adanya sebagai catatan sejarah — sebagian
+> sudah **tidak berlaku** (mis. Supabase REST, daftar 29 model, script ingest lama).
+
+---
+
 # 🌱 PROJECT CONTEXT — Sentuh Tanahku AI
 > File ini dibaca Claude Code di awal setiap sesi baru.
 > Update file ini setiap kali ada perubahan signifikan.

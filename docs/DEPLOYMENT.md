@@ -1,63 +1,101 @@
-# Panduan Deployment (Monorepo)
+# Panduan Deployment
 
-Sistem ini terdiri dari dua deployment yang membaca **repository yang sama** namun folder berbeda (fitur *Root Directory* di Render & Vercel).
+Dua jalur yang hidup berdampingan selama transisi:
 
-## 1. Backend — Render
+| Jalur | Status | Isi |
+|---|---|---|
+| **A. Docker Compose** (lokal & server dev) | baru — branch `feat/docker-local` | db + api + web dalam satu mesin |
+| **B. Render + Vercel + Supabase + Neon** | produksi lama (branch `main`) | tetap jalan sampai diputuskan pindah |
 
-Di dashboard Render → service `ai-sentuhtanahku-api` → **Settings**:
+---
 
+## A. Docker Compose (lokal / server dev)
+
+### Prasyarat
+Docker Engine + Compose v2, `make`, akses internet keluar (Gemini, OpenRouter, Groq, Cloudflare, …).
+Tidak butuh GPU — tidak ada model AI di server ([ADR-0001](adr/0001-tanpa-model-ai-di-server.md)).
+
+### Langkah
+```bash
+git clone <repo> && cd ai-sentuhtanahku
+cp .env.example .env
+#  - POSTGRES_PASSWORD, AUTH_SECRET, SENTA_API_KEY → nilai acak (openssl rand -base64 32)
+#  - GEMINI_API_KEYS (wajib) + kunci provider LLM lain yang dimiliki
+#  - CLOUDFLARE_ACCOUNT_ID/API_TOKEN → LLM Cloudflare + embedding cadangan bge-m3
+#  - DB_PORT bila 5432 sudah terpakai di mesin itu
+make up        # build + jalankan; web-migrate membuat tabel web otomatis
+make seed      # isi KB (121 dokumen, ±80 dtk)
+make health    # {"status":"ok"} + {"db":"reachable"}
+make llm-status
+```
+Buka `http://<host>:3000` (atau `WEB_PORT`).
+
+### Yang diekspos
+| Service | Port | Keterangan |
+|---|---|---|
+| web | `0.0.0.0:${WEB_PORT:-3000}` | satu-satunya yang publik |
+| api | `127.0.0.1:${API_PORT:-8000}` | hanya lokal (Swagger `/docs`); web memanggil via jaringan Docker |
+| db | `127.0.0.1:${DB_PORT:-5432}` | hanya lokal (psql/tools) |
+
+### Untuk server dev — sebelum dibuka ke orang lain
+1. **Reverse proxy + HTTPS** (Caddy/Nginx/Traefik) di depan port web. Cookie sesi otomatis
+   memakai mode secure bila proxy mengirim `X-Forwarded-Proto: https`.
+2. **Backup DB** terjadwal, mis. `docker compose exec db pg_dumpall -U senta > backup.sql`
+   (belum diotomasi — lihat ROADMAP).
+3. Pastikan `.env` hanya bisa dibaca pemilik (`chmod 600 .env`).
+4. Update: `git pull && make up` (image dibangun ulang, data DB tetap di volume `senta_db-data`).
+5. Ubah urutan model LLM: edit `apps/api/config/llm_chain.toml` → `make restart`
+   (folder `config/` di-mount ke container, tidak perlu build ulang).
+
+### Troubleshooting
+| Gejala | Cek |
+|---|---|
+| `port is already allocated` | Ganti `DB_PORT`/`API_PORT`/`WEB_PORT` di `.env` |
+| Chat: "mesin AI Senta lagi ada kendala (kode 502)" | `make logs` → cari `[chat]`/`[fallback]`; `make llm-status` |
+| Chat: kode 401 | `SENTA_API_KEY` web ≠ api (keduanya dari `.env` yang sama → jalankan `make up` ulang) |
+| Login/guest redirect terus | Akses lewat https tanpa proxy yang mengirim `X-Forwarded-Proto`, atau `AUTH_SECRET` berubah |
+| KB kosong / jawaban "belum dapet bocoran" untuk semua | `make seed` belum dijalankan |
+| `make seed` gagal embedding | Kuota/key Gemini — cek `GEMINI_API_KEYS` |
+| Semua key Gemini mati lama (502 untuk pertanyaan baru) | Mode darurat: `EMBEDDING_FALLBACK=bge` di `.env` → `make seed` → `make restart`. Kembalikan ke `none` setelah Gemini pulih |
+
+---
+
+## B. Produksi lama — Render + Vercel
+
+### Backend — Render
 | Setting | Nilai |
 |---|---|
-| Repository | repo monorepo ini |
-| Branch | `main` |
-| **Root Directory** | `apps/api` |
+| Root Directory | `apps/api` |
 | Build Command | `pip install -r requirements.txt` |
-| Start Command | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
+| Start Command | `uvicorn main:app --host 0.0.0.0 --port $PORT` (tetap sama; `main.py` kini shim) |
 
-Environment variables (Settings → Environment): lihat [apps/api/.env.example](../apps/api/.env.example). Minimal: `SUPABASE_URL`, `SUPABASE_KEY`, `GEMINI_API_KEYS`. Semakin banyak API key provider yang diisi, semakin kuat fallback chain-nya.
+### Frontend — Vercel
+Root Directory `apps/web`, Framework Next.js. Env: `AUTH_SECRET`, `POSTGRES_URL`,
+`REDIS_URL` (opsional), `BLOB_READ_WRITE_TOKEN` (opsional).
 
-> 💡 Dengan Root Directory `apps/api`, Render hanya akan rebuild ketika ada perubahan di folder tersebut.
+### ⚠️ Checklist WAJIB sebelum merge `feat/docker-local` → `main`
+Merge ke `main` langsung auto-deploy. Kode baru **tidak lagi memakai** `SUPABASE_URL`/`SUPABASE_KEY`.
+1. Render → Environment:
+   - `DATABASE_URL` = connection string Supabase (Project Settings → Database → *Session pooler*,
+     ganti `[YOUR-PASSWORD]`). Skema lama kompatibel; kolom baru ditambah otomatis oleh
+     `scripts/seed_kb.py` / `tambah_kb.py` (atau jalankan `db/schema.sql` sekali di SQL editor).
+   - `SENTA_API_KEY` = nilai acak.
+   - Kunci provider tetap; `SAMBANOVA/CEREBRAS/NVIDIA/SCALEWAY/MISTRAL` boleh dibiarkan (nonaktif di chain).
+2. Vercel → Environment: `SENTA_API_KEY` (sama dengan Render). `SENTA_API_URL` boleh kosong
+   (default URL Render).
+3. Setelah deploy: `curl https://ai-sentuhtanahku-api.onrender.com/health/db` dan uji chat di UI.
+4. Workflow `keepalive.yml` tetap memanggil `/health/db` — masih relevan selama Supabase dipakai.
 
-> ✅ Root Directory sudah diset ke `apps/api` (15 Jul 2026); shim transisi di root repo sudah dihapus.
+### Uptime / keep-alive (selama Supabase dipakai)
+- `/health/db` sengaja murah (1 baris, tanpa LLM). Workflow [keepalive.yml](../.github/workflows/keepalive.yml)
+  memanggilnya tiap 3 hari (Supabase free tier pause setelah ~7 hari idle), retry 5× jeda 30 dtk.
+- GitHub menonaktifkan scheduled workflow di repo yang 60 hari tanpa aktivitas → pasang monitor
+  eksternal (mis. UptimeRobot ke `/health/db`, interval 60 menit) sebagai lapis kedua.
 
-## 2. Frontend — Vercel
-
-Di dashboard Vercel → project `ai-sentuhtanahku-ui` → **Settings → General**:
-
-| Setting | Nilai |
-|---|---|
-| Repository | repo monorepo ini |
-| **Root Directory** | `apps/web` |
-| Framework Preset | Next.js |
-| Install Command | `pnpm install` (default) |
-
-Environment variables: `AUTH_SECRET`, `POSTGRES_URL`, `REDIS_URL`, `BLOB_READ_WRITE_TOKEN`, dan AI Gateway key — lihat [apps/web/.env.example](../apps/web/.env.example).
-
-## 3. Migrasi dari dua repo ke monorepo — ✅ SELESAI (15 Jul 2026)
-
-Riwayat git kedua repo lama sudah digabung penuh ke repo ini, dan seluruh langkah finalisasi sudah dilakukan:
-
-1. ✅ Branch monorepo di-merge ke `main`.
-2. ✅ Vercel menunjuk ke repo ini, Root Directory = `apps/web`.
-3. ✅ Render Root Directory = `apps/api`.
-4. ✅ Repo lama `ai-sentuhtanahku-ui` diarsipkan (read-only).
-
-## 4. Uptime / keep-alive
-
-- Endpoint `GET /health/db` sengaja murah (query 1 baris ke Supabase, tanpa LLM) — arahkan cron/uptime monitor ke sana untuk mencegah Supabase free tier ter-pause (~7 hari idle).
-- Workflow [.github/workflows/keepalive.yml](../.github/workflows/keepalive.yml) memanggil endpoint itu tiap 3 hari (margin 2× terhadap ambang 7 hari). Bisa juga dipicu manual dari tab **Actions → Keep-alive → Run workflow** kalau chatbot mendadak 502.
-- Workflow-nya retry 5× dengan jeda 30 detik. Ini bukan sekadar toleransi error: kalau Supabase sudah terlanjur ke-pause, request pertama justru berfungsi sebagai *wake-up call* dan baru berhasil di percobaan berikutnya. Sekalian menutupi cold start Render free tier (~50 detik).
-- Script [apps/api/scripts/set_render_gemini_keys.py](../apps/api/scripts/set_render_gemini_keys.py) dapat dipakai untuk memutar/menyetel `GEMINI_API_KEYS` di Render via API tanpa membuka dashboard.
-
-> ⚠️ **Batas yang tidak bisa ditutup workflow ini:** GitHub otomatis menonaktifkan *scheduled workflow* di repo yang **60 hari tanpa aktivitas** (ada email peringatan sebelum itu, dan bisa diaktifkan lagi lewat tab Actions). Kalau repo diperkirakan menganggur selama itu, pasang monitor eksternal sebagai lapis kedua — UptimeRobot tier gratis sudah cukup: HTTP(s) monitor ke `https://ai-sentuhtanahku-api.onrender.com/health/db`, interval 60 menit. Monitor eksternal juga menjaga service Render tetap hangat, yang workflow 3-harian tidak lakukan.
-
-### Triase saat `/api/chat` balas 502
-
-Gejala di UI sama persis untuk dua sebab yang berbeda, jadi cek keduanya sebelum mengutak-atik apa pun:
-
+### Triase produksi lama saat `/api/chat` 502
 | Langkah | Perintah | Artinya |
 |---|---|---|
-| 1 | `curl .../test-provider/gemini` | Kalau **gagal** → masalah di API key Gemini. Embedding hanya bisa Gemini, jadi kalau Gemini tumbang seluruh chat mati walau 8 provider LLM lain sehat. |
-| 2 | `curl .../health/db` | Kalau Gemini 200 tapi ini **503** → Supabase ke-pause. |
+| 1 | `curl .../test-provider/gemini` | Gagal → masalah key Gemini (embedding wajib Gemini) |
+| 2 | `curl .../health/db` | Gemini OK tapi ini 503 → Supabase ter-pause (REST balas HTTP 521 Cloudflare). Jalankan workflow Keep-alive manual, tunggu ±30 dtk |
 
-Ciri khas Supabase ke-pause: query langsung ke `SUPABASE_URL/rest/v1/<tabel>` balas **HTTP 521 dari Cloudflare** ("Web server is down"). Menyesatkan karena `auth/v1/health` tetap 200 dan `rest/v1/` tetap 401 — project tampak "setengah hidup". Penanganannya cukup jalankan workflow Keep-alive secara manual lalu tunggu ~30 detik; tidak ada yang perlu di-deploy ulang.
+Setelah branch baru di-merge, `/test-provider` butuh header `X-API-Key`.

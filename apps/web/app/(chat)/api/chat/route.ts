@@ -137,18 +137,24 @@ export async function POST(request: Request) {
 
         let sentaAnswer = "";
 
-        // 3. Tembak ke API FastAPI Senta di Render
+        // 3. Tembak ke API FastAPI Senta (Docker: http://api:8000, produksi lama: Render)
         try {
-            const API_RENDER_URL = "https://ai-sentuhtanahku-api.onrender.com/api/chat";
+            const sentaApiUrl = `${(process.env.SENTA_API_URL || "https://ai-sentuhtanahku-api.onrender.com").replace(/\/+$/, "")}/api/chat`;
+            const sentaApiHeaders: Record<string, string> = { "Content-Type": "application/json" };
+            if (process.env.SENTA_API_KEY) {
+                sentaApiHeaders["X-API-Key"] = process.env.SENTA_API_KEY;
+            }
 
-            const fastApiResponse = await fetch(API_RENDER_URL, {
+            const fastApiResponse = await fetch(sentaApiUrl, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: sentaApiHeaders,
                 body: JSON.stringify({
                     pesan: userMessageContent,
                     session_id: id,
                     riwayat: historyPayload
-                })
+                }),
+                // Sedikit di bawah maxDuration (60 dtk) agar user dapat pesan error yang jelas
+                signal: AbortSignal.timeout(55_000),
             });
 
             if (fastApiResponse.ok) {

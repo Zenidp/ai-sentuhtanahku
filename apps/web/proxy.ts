@@ -17,10 +17,17 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Nama cookie sesi Auth.js bergantung pada protokol (https → "__Secure-…").
+  // Ikuti protokol request yang sebenarnya (juga di belakang reverse proxy),
+  // supaya deploy via http (mis. server dev tanpa TLS) tidak terjebak redirect loop.
+  const protocol =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ??
+    request.nextUrl.protocol.replace(":", "");
+
   const token = await getToken({
     req: request,
     secret: process.env.AUTH_SECRET,
-    secureCookie: !isDevelopmentEnvironment,
+    secureCookie: !isDevelopmentEnvironment && protocol === "https",
   });
 
   if (!token) {
