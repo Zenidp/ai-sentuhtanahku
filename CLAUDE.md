@@ -31,8 +31,9 @@ make kb-export                              # DB → kb_snapshot.json (lalu comm
 make test-api                               # pytest + ruff (butuh apps/api/.venv)
 cd apps/web && pnpm exec tsc --noEmit -p tsconfig.ci.json   # typecheck web
 ```
-Lokal: web http://localhost:3000 · API http://localhost:8000/docs · DB 127.0.0.1:${DB_PORT}
-(di mesin dev user port 5432 dipakai project lain → `DB_PORT=5433` di `.env`).
+Lokal (mesin user): web http://127.0.0.1:3300 · API http://127.0.0.1:8000/docs · DB 127.0.0.1:5433.
+Port 3000 & 5432 dipakai service lain milik user → `.env` berisi `WEB_PORT=3300`, `DB_PORT=5433`.
+JANGAN pakai port 3000 untuk Senta di mesin ini.
 
 ## Peta kode
 - `apps/api/app/` — `main.py` (route+auth), `config.py` (semua env), `db.py` (pgvector),
